@@ -1163,11 +1163,23 @@ async function applyPermissions() {
 /* ===== SUPABASE HELPERS (COM tenant_id) ===== */
 async function loadClients() {
   var tenantId = getCurrentTenantId();
-  var query = supabaseClient.from('clientes').select('*').order('nome');
-  if (tenantId) query = query.eq('tenant_id', tenantId);
-  var resp = await query;
-  if (resp.error) { console.error('Erro clientes:', resp.error); return; }
-  clients = resp.data.map(function(c) {
+  // 🔒 FIX LIMITE DE 1000 LINHAS: o Supabase/PostgREST devolve no máximo 1000
+  // linhas por resposta. Sem paginar, tenants com mais de 1000 clientes
+  // perdiam os últimos da ordem alfabética (ex.: nomes de T a Z) — que então
+  // não apareciam na lista nem na busca do agendamento. Pagina em blocos de
+  // 1000, com ordem estável (nome, id), até esgotar.
+  var PAGE = 1000, from = 0, rows = [];
+  while (true) {
+    var query = supabaseClient.from('clientes').select('*').order('nome', { ascending: true }).order('id', { ascending: true });
+    if (tenantId) query = query.eq('tenant_id', tenantId);
+    var resp = await query.range(from, from + PAGE - 1);
+    if (resp.error) { console.error('Erro clientes:', resp.error); return; }
+    var chunk = resp.data || [];
+    rows = rows.concat(chunk);
+    if (chunk.length < PAGE) break;
+    from += PAGE;
+  }
+  clients = rows.map(function(c) {
     return { id: c.id, nome: c.nome, telefone: c.telefone, nascimento: c.nascimento || '' };
   });
 }
@@ -1251,6 +1263,193 @@ var AgendaTrace = (function () {
 })();
 window.AgendaTrace = AgendaTrace;
 
+// ============================================================================
+// MAPEAMENTO DE LINHA DE AGENDAMENTO — extraído de loadAppointments() para
+// ser reutilizável por qualquer busca (a agenda em si, ou buscas independentes
+// como as usadas pelos dashboards financeiros — ver fetchAgendamentosByRange).
+// Recebe uma linha crua do Supabase (com os relacionamentos embutidos) e o
+// mapa profissional_id -> nome, devolve o objeto no formato que o resto do
+// app espera (o mesmo formato que sempre esteve em `appointments`).
+// ============================================================================
+function mapAgendamentoRow(a, profIdToNome) {
+  var profPrincipalNome = profIdToNome[a.profissional_id] || '';
+  // ✅ FIX ORDEM SERVIÇOS (v10): garantir ordem por created_at (fallback id)
+  var svcsOrdenados = (a.agendamento_servicos || []).slice().sort(function(x, y) {
+    var cx = x && x.created_at ? String(x.created_at) : '';
+    var cy = y && y.created_at ? String(y.created_at) : '';
+    if (cx && cy && cx !== cy) return cx < cy ? -1 : 1;
+    return String(x && x.id || '').localeCompare(String(y && y.id || ''), undefined, { numeric: true, sensitivity: 'base' });
+  });
+  var svcs = svcsOrdenados.map(function(as) {
+    var bases = [];
+    var pigmentacoes = [];
+    var coresArr = [];
+    // Load from agendamento_servico_cores table
+    if (as.agendamento_servico_cores && as.agendamento_servico_cores.length > 0) {
+      as.agendamento_servico_cores.forEach(function(asc) {
+        if (asc.cores) {
+          if (asc.tipo === 'base') {
+            bases.push({ cor: asc.cores.nome, qtd: asc.quantidade || 0 });
+          } else if (asc.tipo === 'pigmento') {
+            pigmentacoes.push({ cor: asc.cores.nome, qtd: asc.quantidade || 0 });
+          } else if (asc.tipo === 'cor') {
+            coresArr.push(asc.cores.nome);
+          }
+        }
+      });
+    }
+    // Fallback: legacy single cor_id
+    if (bases.length === 0 && pigmentacoes.length === 0 && coresArr.length === 0 && as.cores) {
+      coresArr.push(as.cores.nome);
+    }
+    // ✅ FIX MULTI-PROFISSIONAL: cada serviço carrega SEU próprio profissional.
+    // Fallback para o profissional principal apenas em registros legados sem profissional_id no serviço.
+    var svcProfNome = profIdToNome[as.profissional_id] || profPrincipalNome;
+    return {
+      profissional: svcProfNome,
+      profissional_id: as.profissional_id || a.profissional_id,
+      servico: as.servicos ? as.servicos.nome : '',
+      servico_id: as.servico_id,
+      preco: parseFloat(as.preco),
+      duracao: as.duracao,
+      cor: coresArr.length > 0 ? coresArr[0] : (as.cores ? as.cores.nome : ''),
+      bases: bases,
+      pigmentacoes: pigmentacoes,
+      cores: coresArr,
+      cliente_pacote_id: as.cliente_pacote_id || null,
+      origem: as.origem || (as.cliente_pacote_id ? 'pacote_uso' : 'avulso'),
+      credito_consumido: !!as.credito_consumido
+    };
+  });
+  // Linhas com origem='pacote_venda' representam APENAS receita da venda do pacote,
+  // não devem aparecer como serviço executável na agenda/listas. Separamos para
+  // o dashboard usar (faturamento) sem poluir o restante da UI.
+  var vendaItems = svcs.filter(function(s){ return s.origem === 'pacote_venda'; });
+  svcs = svcs.filter(function(s){ return s.origem !== 'pacote_venda'; });
+  // Mantém vínculo entre a linha operacional (pacote_uso) e a linha financeira
+  // (pacote_venda), para que uma edição/conclusão nunca apague a receita já
+  // registrada da venda do pacote.
+  svcs.forEach(function(svcLinha) {
+    if (!svcLinha || svcLinha.origem !== 'pacote_uso' || !svcLinha.cliente_pacote_id) return;
+    var vendaVinculada = vendaItems.find(function(v) {
+      return v && v.cliente_pacote_id
+        && String(v.cliente_pacote_id) === String(svcLinha.cliente_pacote_id)
+        && (!v.servico_id || !svcLinha.servico_id || String(v.servico_id) === String(svcLinha.servico_id));
+    });
+    if (vendaVinculada) {
+      svcLinha.pacote_venda_agendada = true;
+      svcLinha.pacote_venda_preco = parseFloat(vendaVinculada.preco) || 0;
+    }
+  });
+  var firstSvc = svcs.length > 0 ? svcs[0] : null;
+  var pagamentosAg = Array.isArray(a.agendamento_pagamentos) ? a.agendamento_pagamentos : [];
+  var valorTotalPagoCalc = pagamentosAg.reduce(function(total, p) {
+    return total + (Number(p && p.valor) || 0);
+  }, 0);
+  var statusPagamentoRaw = String(a.status_pagamento || a.payment_status || '').toLowerCase();
+  var statusPagamentoNorm = (statusPagamentoRaw === 'paid') ? 'pago' : statusPagamentoRaw;
+  var possuiPagamentoCalc = !!a.possui_pagamento || valorTotalPagoCalc > 0 || Number(a.valor_total_pago || 0) > 0 || statusPagamentoNorm === 'pago' || statusPagamentoNorm === 'parcial';
+  // 🔧 PACOTE-FIX (BUG INTEGRIDADE): IDs de cliente_pacote que ESTE agendamento
+  // gerou (origem='pacote_venda'). Usado para:
+  //  (a) exibir badge "Venda de pacote" no bloco da agenda.
+  //  (b) bloquear exclusão enquanto existirem outros agendamentos consumindo
+  //      esses créditos (evita saldo fantasma e estados órfãos).
+  var _vendaPacoteIds = [];
+  (vendaItems || []).forEach(function(v){
+    if (v && v.cliente_pacote_id && _vendaPacoteIds.indexOf(v.cliente_pacote_id) === -1) {
+      _vendaPacoteIds.push(v.cliente_pacote_id);
+    }
+  });
+  return {
+    id: a.id,
+    cliente_id: a.cliente_id,
+    cliente: a.cliente_nome,
+    telefone: a.cliente_telefone,
+    profissional_id: a.profissional_id,
+    profissional: profPrincipalNome,
+    servico: firstSvc ? firstSvc.servico : '',
+    cor: '',
+    data: a.data,
+    hora: (a.hora || '').substring(0, 5),
+    observacoes: a.observacoes || '',
+    status: a.status || 'agendado',
+    concluded_at: a.concluded_at || null,
+    conclusion_type: a.conclusion_type || null,
+    prepaid: a.prepaid === true,
+    status_pagamento: statusPagamentoNorm || null,
+    payment_status: a.payment_status || null,
+    valor_total_pago: Number(a.valor_total_pago || 0) || valorTotalPagoCalc || 0,
+    possui_pagamento: possuiPagamentoCalc,
+    pagamentos: pagamentosAg,
+    prepaid_origin_agendamento_id: a.prepaid_origin_agendamento_id || null,
+    prepaid_origin_payment_id: a.prepaid_origin_payment_id || null,
+    servicos: svcs.length > 0 ? svcs : null,
+    _pacoteVendaItems: vendaItems,
+    _hasVendaPacote: vendaItems.length > 0,
+    _vendaPacoteIds: _vendaPacoteIds,
+    // 🩺 AGENDA TRACE: campos usados só para rastreamento/depuração
+    // (origem e created_at já vinham do banco via '*', só não eram mapeados).
+    origem: a.origem || null,
+    created_at: a.created_at || null
+  };
+}
+window.mapAgendamentoRow = mapAgendamentoRow;
+
+// ============================================================================
+// BUSCA INDEPENDENTE POR JANELA DE DATAS — para uso por módulos que precisam
+// de um período diferente do que a agenda tem carregado no momento (ex.:
+// dashboards financeiros com filtro de data próprio). Não mexe em
+// `appointments` nem no contador de sequência da agenda — é uma leitura à
+// parte, paginada, que devolve os agendamentos já no formato mapeado.
+// dataInicio/dataFim são opcionais ("YYYY-MM-DD"); quando omitidos, busca
+// sem limite naquele lado (mantém o comportamento histórico de quem já
+// buscava "tudo" antes desta mudança).
+// ============================================================================
+async function fetchAgendamentosByRange(dataInicio, dataFim) {
+  var tenantId = getCurrentTenantId();
+  var PAGE_SIZE = 1000;
+
+  function makeQuery(comPagamentos) {
+    var sel = comPagamentos
+      ? '*, agendamento_pagamentos(id, forma_pagamento, valor, parcelas, created_at), agendamento_servicos(id, created_at, servico_id, profissional_id, preco, duracao, cor_id, cliente_pacote_id, origem, credito_consumido, servicos(id, nome, preco, duracao), cores(id, nome, hex), agendamento_servico_cores(id, cor_id, tipo, quantidade, cores(id, nome, hex)))'
+      : '*, agendamento_servicos(id, created_at, servico_id, profissional_id, preco, duracao, cor_id, cliente_pacote_id, origem, credito_consumido, servicos(id, nome, preco, duracao), cores(id, nome, hex), agendamento_servico_cores(id, cor_id, tipo, quantidade, cores(id, nome, hex)))';
+    var q = supabaseClient.from('agendamentos').select(sel);
+    if (tenantId) q = q.eq('tenant_id', tenantId);
+    if (dataInicio) q = q.gte('data', dataInicio);
+    if (dataFim) q = q.lte('data', dataFim);
+    return q;
+  }
+
+  async function paginar(comPagamentos) {
+    var allRows = [];
+    var from = 0;
+    while (true) {
+      var page = await makeQuery(comPagamentos).order('data', { ascending: true }).order('hora', { ascending: true }).order('id', { ascending: true }).range(from, from + PAGE_SIZE - 1);
+      if (page.error) return page;
+      var rows = page.data || [];
+      allRows = allRows.concat(rows);
+      if (rows.length < PAGE_SIZE) break;
+      from += PAGE_SIZE;
+    }
+    return { data: allRows, error: null };
+  }
+
+  var resp = await paginar(true);
+  if (resp.error) {
+    // Mesma ambiguidade de FK conhecida (agendamento_pagamentos) — cai pro fallback sem esse embed.
+    resp = await paginar(false);
+  }
+  if (resp.error) {
+    console.error('Erro fetchAgendamentosByRange:', resp.error);
+    return [];
+  }
+
+  var profIdToNome = {};
+  (allProfissionais || []).forEach(function(p) { profIdToNome[p.id] = p.nome; });
+  return resp.data.map(function(a) { return mapAgendamentoRow(a, profIdToNome); });
+}
+window.fetchAgendamentosByRange = fetchAgendamentosByRange;
+
 var __loadAppointmentsSeq = 0;
 
 async function loadAppointments() {
@@ -1292,16 +1491,35 @@ async function loadAppointments() {
     return { data: allRows, error: null };
   }
 
+  // 🗓️ FIX JANELA DE DATAS: em vez de buscar o histórico inteiro do tenant,
+  // a agenda passa a buscar só o período em torno do mês visível no
+  // calendário (mês atual ± 1 mês de folga, pra não recarregar a cada
+  // clique perto da virada do mês). Isso é o que realmente resolve o
+  // problema de desempenho — a paginação (acima) continua como rede de
+  // segurança para tenants com muito volume dentro dessa janela, mas na
+  // prática não deve mais ser necessária no dia a dia.
+  // Buscas que precisam de um período diferente (dashboards financeiros
+  // com filtro de data próprio, ficha do cliente, etc.) NÃO devem depender
+  // deste array — usam fetchAgendamentosByRange() (ou consulta direta),
+  // que é independente desta janela.
+  var __janelaInicio = new Date(currentYear, currentMonth - 1, 1);
+  var __janelaFim = new Date(currentYear, currentMonth + 2, 0);
+  var __dataInicioStr = __janelaInicio.getFullYear() + '-' + pad(__janelaInicio.getMonth() + 1) + '-' + pad(__janelaInicio.getDate());
+  var __dataFimStr = __janelaFim.getFullYear() + '-' + pad(__janelaFim.getMonth() + 1) + '-' + pad(__janelaFim.getDate());
+  AgendaTrace.log('fetch:window', { seq: mySeq, data_inicio: __dataInicioStr, data_fim: __dataFimStr });
+
   // ✅ FIX MULTI-PROFISSIONAL: incluir profissional_id em agendamento_servicos
   // ✅ FIX ORDEM SERVIÇOS (v10): incluir created_at p/ ordenar serviços conforme cadastro
   function __makePrimaryQuery() {
     var q = supabaseClient.from('agendamentos').select('*, agendamento_pagamentos(id, forma_pagamento, valor, parcelas, created_at), agendamento_servicos(id, created_at, servico_id, profissional_id, preco, duracao, cor_id, cliente_pacote_id, origem, credito_consumido, servicos(id, nome, preco, duracao), cores(id, nome, hex), agendamento_servico_cores(id, cor_id, tipo, quantidade, cores(id, nome, hex)))');
     if (tenantId) q = q.eq('tenant_id', tenantId);
+    q = q.gte('data', __dataInicioStr).lte('data', __dataFimStr);
     return q;
   }
   function __makeFallbackQuery() {
     var q = supabaseClient.from('agendamentos').select('*, agendamento_servicos(id, created_at, servico_id, profissional_id, preco, duracao, cor_id, cliente_pacote_id, origem, credito_consumido, servicos(id, nome, preco, duracao), cores(id, nome, hex), agendamento_servico_cores(id, cor_id, tipo, quantidade, cores(id, nome, hex)))');
     if (tenantId) q = q.eq('tenant_id', tenantId);
+    q = q.gte('data', __dataInicioStr).lte('data', __dataFimStr);
     return q;
   }
 
@@ -1347,128 +1565,7 @@ async function loadAppointments() {
   var __idsConhecidosAntes = {};
   (appointments || []).forEach(function (a) { __idsConhecidosAntes[a.id] = true; });
 
-  var __novosAppointments = resp.data.map(function(a) {
-    var profPrincipalNome = profIdToNome[a.profissional_id] || '';
-    // ✅ FIX ORDEM SERVIÇOS (v10): garantir ordem por created_at (fallback id)
-    var svcsOrdenados = (a.agendamento_servicos || []).slice().sort(function(x, y) {
-      var cx = x && x.created_at ? String(x.created_at) : '';
-      var cy = y && y.created_at ? String(y.created_at) : '';
-      if (cx && cy && cx !== cy) return cx < cy ? -1 : 1;
-      return String(x && x.id || '').localeCompare(String(y && y.id || ''), undefined, { numeric: true, sensitivity: 'base' });
-    });
-    var svcs = svcsOrdenados.map(function(as) {
-      var bases = [];
-      var pigmentacoes = [];
-      var coresArr = [];
-      // Load from agendamento_servico_cores table
-      if (as.agendamento_servico_cores && as.agendamento_servico_cores.length > 0) {
-        as.agendamento_servico_cores.forEach(function(asc) {
-          if (asc.cores) {
-            if (asc.tipo === 'base') {
-              bases.push({ cor: asc.cores.nome, qtd: asc.quantidade || 0 });
-            } else if (asc.tipo === 'pigmento') {
-              pigmentacoes.push({ cor: asc.cores.nome, qtd: asc.quantidade || 0 });
-            } else if (asc.tipo === 'cor') {
-              coresArr.push(asc.cores.nome);
-            }
-          }
-        });
-      }
-      // Fallback: legacy single cor_id
-      if (bases.length === 0 && pigmentacoes.length === 0 && coresArr.length === 0 && as.cores) {
-        coresArr.push(as.cores.nome);
-      }
-      // ✅ FIX MULTI-PROFISSIONAL: cada serviço carrega SEU próprio profissional.
-      // Fallback para o profissional principal apenas em registros legados sem profissional_id no serviço.
-      var svcProfNome = profIdToNome[as.profissional_id] || profPrincipalNome;
-      return {
-        profissional: svcProfNome,
-        profissional_id: as.profissional_id || a.profissional_id,
-        servico: as.servicos ? as.servicos.nome : '',
-        servico_id: as.servico_id,
-        preco: parseFloat(as.preco),
-        duracao: as.duracao,
-        cor: coresArr.length > 0 ? coresArr[0] : (as.cores ? as.cores.nome : ''),
-        bases: bases,
-        pigmentacoes: pigmentacoes,
-        cores: coresArr,
-        cliente_pacote_id: as.cliente_pacote_id || null,
-        origem: as.origem || (as.cliente_pacote_id ? 'pacote_uso' : 'avulso'),
-        credito_consumido: !!as.credito_consumido
-      };
-    });
-    // Linhas com origem='pacote_venda' representam APENAS receita da venda do pacote,
-    // não devem aparecer como serviço executável na agenda/listas. Separamos para
-    // o dashboard usar (faturamento) sem poluir o restante da UI.
-    var vendaItems = svcs.filter(function(s){ return s.origem === 'pacote_venda'; });
-    svcs = svcs.filter(function(s){ return s.origem !== 'pacote_venda'; });
-    // Mantém vínculo entre a linha operacional (pacote_uso) e a linha financeira
-    // (pacote_venda), para que uma edição/conclusão nunca apague a receita já
-    // registrada da venda do pacote.
-    svcs.forEach(function(svcLinha) {
-      if (!svcLinha || svcLinha.origem !== 'pacote_uso' || !svcLinha.cliente_pacote_id) return;
-      var vendaVinculada = vendaItems.find(function(v) {
-        return v && v.cliente_pacote_id
-          && String(v.cliente_pacote_id) === String(svcLinha.cliente_pacote_id)
-          && (!v.servico_id || !svcLinha.servico_id || String(v.servico_id) === String(svcLinha.servico_id));
-      });
-      if (vendaVinculada) {
-        svcLinha.pacote_venda_agendada = true;
-        svcLinha.pacote_venda_preco = parseFloat(vendaVinculada.preco) || 0;
-      }
-    });
-    var firstSvc = svcs.length > 0 ? svcs[0] : null;
-    var pagamentosAg = Array.isArray(a.agendamento_pagamentos) ? a.agendamento_pagamentos : [];
-    var valorTotalPagoCalc = pagamentosAg.reduce(function(total, p) {
-      return total + (Number(p && p.valor) || 0);
-    }, 0);
-    var statusPagamentoRaw = String(a.status_pagamento || a.payment_status || '').toLowerCase();
-    var statusPagamentoNorm = (statusPagamentoRaw === 'paid') ? 'pago' : statusPagamentoRaw;
-    var possuiPagamentoCalc = !!a.possui_pagamento || valorTotalPagoCalc > 0 || Number(a.valor_total_pago || 0) > 0 || statusPagamentoNorm === 'pago' || statusPagamentoNorm === 'parcial';
-    // 🔧 PACOTE-FIX (BUG INTEGRIDADE): IDs de cliente_pacote que ESTE agendamento
-    // gerou (origem='pacote_venda'). Usado para:
-    //  (a) exibir badge "Venda de pacote" no bloco da agenda.
-    //  (b) bloquear exclusão enquanto existirem outros agendamentos consumindo
-    //      esses créditos (evita saldo fantasma e estados órfãos).
-    var _vendaPacoteIds = [];
-    (vendaItems || []).forEach(function(v){
-      if (v && v.cliente_pacote_id && _vendaPacoteIds.indexOf(v.cliente_pacote_id) === -1) {
-        _vendaPacoteIds.push(v.cliente_pacote_id);
-      }
-    });
-    return {
-      id: a.id,
-      cliente_id: a.cliente_id,
-      cliente: a.cliente_nome,
-      telefone: a.cliente_telefone,
-      profissional_id: a.profissional_id,
-      profissional: profPrincipalNome,
-      servico: firstSvc ? firstSvc.servico : '',
-      cor: '',
-      data: a.data,
-      hora: (a.hora || '').substring(0, 5),
-      observacoes: a.observacoes || '',
-      status: a.status || 'agendado',
-      concluded_at: a.concluded_at || null,
-      conclusion_type: a.conclusion_type || null,
-      prepaid: a.prepaid === true,
-      status_pagamento: statusPagamentoNorm || null,
-      payment_status: a.payment_status || null,
-      valor_total_pago: Number(a.valor_total_pago || 0) || valorTotalPagoCalc || 0,
-      possui_pagamento: possuiPagamentoCalc,
-      pagamentos: pagamentosAg,
-      prepaid_origin_agendamento_id: a.prepaid_origin_agendamento_id || null,
-      prepaid_origin_payment_id: a.prepaid_origin_payment_id || null,
-      servicos: svcs.length > 0 ? svcs : null,
-      _pacoteVendaItems: vendaItems,
-      _hasVendaPacote: vendaItems.length > 0,
-      _vendaPacoteIds: _vendaPacoteIds,
-      // 🩺 AGENDA TRACE: campos usados só para rastreamento/depuração
-      // (origem e created_at já vinham do banco via '*', só não eram mapeados).
-      origem: a.origem || null,
-      created_at: a.created_at || null
-    };
-  });
+  var __novosAppointments = resp.data.map(function(a) { return mapAgendamentoRow(a, profIdToNome); });
 
   appointments = __novosAppointments;
   AgendaTrace.log('fetch:applied', { seq: mySeq, total: appointments.length });
@@ -2130,15 +2227,57 @@ async function insertClient(clientObj) {
 }
 
 // Buscar cliente por telefone no tenant (comparação por dígitos)
+// 🔒 FIX LIMITE DE 1000 LINHAS: antes baixava TODOS os clientes do tenant (sem
+// ordem e sem paginação, logo limitado a 1000 arbitrários) e procurava no
+// navegador — quem ficava fora do corte "não existia" e acabava duplicado.
+// Agora a comparação é feita no servidor (RPC get_public_cliente_by_telefone,
+// que compara só os dígitos), tentando as duas formas gravadas no sistema:
+// com e sem o prefixo 55. Se a RPC falhar, varre o tenant paginado.
+function telefoneVariantes(digits) {
+  var v = [digits];
+  // Tira o 55 só quando é DDI (12+ dígitos); 55 também é DDD do RS.
+  if (digits.length >= 12 && digits.indexOf('55') === 0) v.push(digits.slice(2));
+  else v.push('55' + digits);
+  return v;
+}
+function telefoneChave(tel) {
+  var d = String(tel || '').replace(/\D/g, '');
+  return (d.length >= 12 && d.indexOf('55') === 0) ? d.slice(2) : d;
+}
 async function buscarClientePorTelefone(telefone, tenantId) {
-  var telefoneDigits = telefone.replace(/\D/g, '');
-  var query = supabaseClient.from('clientes').select('*').eq('tenant_id', tenantId);
-  var resp = await query;
-  if (resp.error || !resp.data) return null;
-  var found = resp.data.find(function(c) {
-    return c.telefone.replace(/\D/g, '') === telefoneDigits;
-  });
-  return found || null;
+  var digits = String(telefone || '').replace(/\D/g, '');
+  if (!digits || !tenantId) return null;
+
+  // 1) Servidor
+  var rpcFalhou = false;
+  var variantes = telefoneVariantes(digits);
+  for (var i = 0; i < variantes.length; i++) {
+    var r = await supabaseClient.rpc('get_public_cliente_by_telefone', {
+      _tenant_id: tenantId, _telefone_digits: variantes[i]
+    });
+    if (r.error) { rpcFalhou = true; console.warn('[clientes] RPC por telefone falhou, usando varredura paginada:', r.error.message); break; }
+    var row = Array.isArray(r.data) ? r.data[0] : r.data;
+    if (row && row.id) {
+      return { id: row.id, nome: row.nome, telefone: row.telefone, nascimento: row.nascimento || null };
+    }
+  }
+  if (!rpcFalhou) return null;
+
+  // 2) Fallback: varredura paginada do tenant
+  var alvo = telefoneChave(digits);
+  var PAGE = 1000, from = 0;
+  while (true) {
+    var resp = await supabaseClient.from('clientes')
+      .select('id, nome, telefone, nascimento')
+      .eq('tenant_id', tenantId)
+      .order('id', { ascending: true })
+      .range(from, from + PAGE - 1);
+    if (resp.error || !resp.data) { console.error('[clientes] varredura por telefone falhou:', resp.error); return null; }
+    var hit = resp.data.find(function(c) { return telefoneChave(c.telefone) === alvo; });
+    if (hit) return hit;
+    if (resp.data.length < PAGE) return null;
+    from += PAGE;
+  }
 }
 
 
@@ -2413,13 +2552,21 @@ document.addEventListener('DOMContentLoaded', async function() {
     window.location.href = 'index.html';
   });
 
-  document.getElementById('prev-month').addEventListener('click', function() {
+  document.getElementById('prev-month').addEventListener('click', async function() {
     if (currentMonth === 0) { currentMonth = 11; currentYear--; } else { currentMonth--; }
-    selectedDay = 1; renderCalendar(); renderDayDetail();
+    selectedDay = 1;
+    // 🗓️ FIX JANELA DE DATAS: loadAppointments() busca em torno do mês
+    // atual (ver comentário dentro da função) — ao trocar de mês, é
+    // preciso recarregar antes de desenhar, senão a nova janela não bate
+    // com o que está em `appointments`.
+    try { await loadAppointments(); } catch (err) { console.warn('[prev-month] loadAppointments falhou:', err); }
+    renderCalendar(); renderDayDetail();
   });
-  document.getElementById('next-month').addEventListener('click', function() {
+  document.getElementById('next-month').addEventListener('click', async function() {
     if (currentMonth === 11) { currentMonth = 0; currentYear++; } else { currentMonth++; }
-    selectedDay = 1; renderCalendar(); renderDayDetail();
+    selectedDay = 1;
+    try { await loadAppointments(); } catch (err) { console.warn('[next-month] loadAppointments falhou:', err); }
+    renderCalendar(); renderDayDetail();
   });
 
   document.getElementById('btn-novo-agendamento').addEventListener('click', function() {
@@ -2675,6 +2822,8 @@ async function buscarClientesPorNome(termo) {
     try { await loadClients(); } catch (e) { console.error('loadClients falhou:', e); }
   }
 
+  var minhaBusca = ++_buscaNomeSeq;
+
   var normalizados = getClientsNormalized();
   var encontrados = [];
   for (var i = 0; i < normalizados.length; i++) {
@@ -2684,7 +2833,65 @@ async function buscarClientesPorNome(termo) {
     }
   }
 
+  // 🔒 FIX LIMITE DE 1000 LINHAS / CACHE DESATUALIZADO: o cache `clients` pode
+  // estar incompleto ou velho (cliente criado em outro computador ou pela
+  // página pública depois do login). Se o cache não completou os 10
+  // resultados, confere também no banco ANTES de oferecer "Cadastrar novo
+  // cliente" — que era o que gerava cliente duplicado.
+  if (encontrados.length < 10) {
+    try {
+      var doBanco = await buscarClientesNoBancoPorNome(termoNorm);
+      if (minhaBusca !== _buscaNomeSeq) return; // chegou uma busca mais nova; descarta esta
+      var vistos = {};
+      encontrados.forEach(function(c) { vistos[c.id] = true; });
+      doBanco.forEach(function(c) { if (!vistos[c.id]) { vistos[c.id] = true; encontrados.push(c); } });
+      encontrados.sort(function(a, b) { return String(a.nome || '').localeCompare(String(b.nome || ''), 'pt-BR'); });
+      encontrados = encontrados.slice(0, 10);
+    } catch (errBanco) {
+      if (minhaBusca !== _buscaNomeSeq) return;
+      console.warn('[clientes] busca por nome no banco falhou:', errBanco && errBanco.message);
+      if (encontrados.length === 0) {
+        // Sem resultado e sem conseguir consultar: NÃO mostra "Nenhum cliente
+        // encontrado / Cadastrar novo" (isso induziria a duplicar o cliente).
+        var st = document.getElementById('id-nome-status');
+        var rs = document.getElementById('id-nome-results');
+        if (rs) { rs.style.display = 'none'; rs.innerHTML = ''; }
+        if (st) {
+          st.style.display = 'block';
+          st.classList.add('error');
+          st.textContent = 'Não foi possível consultar os clientes agora. Tente novamente.';
+        }
+        return;
+      }
+    }
+  }
+  if (minhaBusca !== _buscaNomeSeq) return;
+
   renderResultadosBuscaNome(encontrados, termo);
+}
+
+var _buscaNomeSeq = 0;
+
+// Busca no banco, tolerante a acento: as letras que podem ter acento viram
+// curinga de 1 caractere (_) no ilike (ex.: "joao" -> "j__o" casa com "João"),
+// e o resultado é filtrado de novo aqui com normalizeText (mesma regra da
+// busca local). Limite de 200 antes do filtro, devolve só o que casa.
+async function buscarClientesNoBancoPorNome(termoNorm) {
+  var tenantId = getCurrentTenantId();
+  if (!tenantId) return [];
+  var base = String(termoNorm || '').replace(/[%_\\]/g, '');
+  if (!base.trim()) return [];
+  var padrao = base.replace(/[aeioucn]/g, '_');
+  var resp = await supabaseClient.from('clientes')
+    .select('id, nome, telefone, nascimento')
+    .eq('tenant_id', tenantId)
+    .ilike('nome', '%' + padrao + '%')
+    .order('nome', { ascending: true })
+    .limit(200);
+  if (resp.error) throw resp.error;
+  return (resp.data || [])
+    .filter(function(c) { return normalizeText(c.nome || '').indexOf(termoNorm) !== -1; })
+    .map(function(c) { return { id: c.id, nome: c.nome, telefone: c.telefone, nascimento: c.nascimento || '' }; });
 }
 
 function renderResultadosBuscaNome(lista, termo) {
@@ -2810,7 +3017,7 @@ async function consultarCliente() {
 
   var telDigits = tel.replace(/\D/g,'');
   var found = clients.find(function(c) {
-    return c.telefone.replace(/\D/g,'') === telDigits;
+    return String(c.telefone || '').replace(/\D/g,'') === telDigits;
   });
 
   // Se não encontrou localmente, buscar direto no banco

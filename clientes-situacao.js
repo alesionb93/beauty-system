@@ -43,24 +43,46 @@
   }
   function onlyDigits(s) { return String(s == null ? '' : s).replace(/\D/g, ''); }
 
-  /* ---------- carregamento (1 única query, sem N+1) ---------- */
+  /* 🔒 FIX LIMITE DE 1000 LINHAS: o Supabase/PostgREST devolve no máximo 1000
+     linhas por resposta. Sem paginar, tenants com mais de 1000 clientes
+     perdiam os últimos da ordem alfabética (nomes de T a Z) — que sumiam da
+     lista e da busca do agendamento. `makeQuery` deve devolver uma query NOVA
+     a cada chamada (já com ordenação estável); aqui só aplicamos o range. */
+  async function fetchAllPages(makeQuery) {
+    var PAGE = 1000, from = 0, all = [];
+    while (true) {
+      var r = await makeQuery().range(from, from + PAGE - 1);
+      if (r.error) return { data: null, error: r.error };
+      var chunk = r.data || [];
+      all = all.concat(chunk);
+      if (chunk.length < PAGE) break;
+      from += PAGE;
+    }
+    return { data: all, error: null };
+  }
+
+  /* ---------- carregamento (sem N+1; paginado) ---------- */
   window.loadClients = async function loadClients() {
     var tenantId = (typeof getCurrentTenantId === 'function') ? getCurrentTenantId() : null;
     if (!window.supabaseClient) { window.clients = window.clients || []; return; }
 
     var f = window.clientsFiltros;
-    var q = window.supabaseClient
-      .from(VIEW)
-      .select('id, nome, telefone, nascimento, created_at, tenant_id, ultimo_atendimento, situacao_atendimento')
-      .order('nome');
+    function makeViewQuery() {
+      var q = window.supabaseClient
+        .from(VIEW)
+        .select('id, nome, telefone, nascimento, created_at, tenant_id, ultimo_atendimento, situacao_atendimento')
+        .order('nome', { ascending: true })
+        .order('id', { ascending: true });
 
-    if (tenantId) q = q.eq('tenant_id', tenantId);            // multi-tenant
-    if (f.cadastroDe) q = q.gte('created_at', f.cadastroDe + 'T00:00:00');
-    if (f.cadastroAte) q = q.lte('created_at', f.cadastroAte + 'T23:59:59.999');
-    if (f.situacao === 'ja_atendido') q = q.not('ultimo_atendimento', 'is', null);
-    if (f.situacao === 'nunca_atendido') q = q.is('ultimo_atendimento', null);
+      if (tenantId) q = q.eq('tenant_id', tenantId);            // multi-tenant
+      if (f.cadastroDe) q = q.gte('created_at', f.cadastroDe + 'T00:00:00');
+      if (f.cadastroAte) q = q.lte('created_at', f.cadastroAte + 'T23:59:59.999');
+      if (f.situacao === 'ja_atendido') q = q.not('ultimo_atendimento', 'is', null);
+      if (f.situacao === 'nunca_atendido') q = q.is('ultimo_atendimento', null);
+      return q;
+    }
 
-    var resp = await q;
+    var resp = await fetchAllPages(makeViewQuery);
 
     if (resp.error) {
       console.warn('[clientes-situacao] view indisponível, usando fallback:', resp.error.message);
@@ -84,18 +106,24 @@
 
   /* Fallback (view ainda não aplicada): 2 queries no total, nunca N+1. */
   async function fallbackLoadClients(tenantId, f) {
-    var q1 = window.supabaseClient.from('clientes')
-      .select('id, nome, telefone, nascimento, created_at, tenant_id').order('nome');
-    if (tenantId) q1 = q1.eq('tenant_id', tenantId);
-    if (f.cadastroDe) q1 = q1.gte('created_at', f.cadastroDe + 'T00:00:00');
-    if (f.cadastroAte) q1 = q1.lte('created_at', f.cadastroAte + 'T23:59:59.999');
-    var r1 = await q1;
+    var r1 = await fetchAllPages(function () {
+      var q1 = window.supabaseClient.from('clientes')
+        .select('id, nome, telefone, nascimento, created_at, tenant_id')
+        .order('nome', { ascending: true }).order('id', { ascending: true });
+      if (tenantId) q1 = q1.eq('tenant_id', tenantId);
+      if (f.cadastroDe) q1 = q1.gte('created_at', f.cadastroDe + 'T00:00:00');
+      if (f.cadastroAte) q1 = q1.lte('created_at', f.cadastroAte + 'T23:59:59.999');
+      return q1;
+    });
     if (r1.error) { console.error('Erro clientes:', r1.error); return; }
 
-    var q2 = window.supabaseClient.from('agendamentos')
-      .select('cliente_id, data').eq('status', 'concluido');
-    if (tenantId) q2 = q2.eq('tenant_id', tenantId);
-    var r2 = await q2;
+    var r2 = await fetchAllPages(function () {
+      var q2 = window.supabaseClient.from('agendamentos')
+        .select('id, cliente_id, data').eq('status', 'concluido')
+        .order('id', { ascending: true });
+      if (tenantId) q2 = q2.eq('tenant_id', tenantId);
+      return q2;
+    });
     var ultimos = {};
     if (!r2.error) {
       (r2.data || []).forEach(function (a) {

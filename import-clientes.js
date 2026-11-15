@@ -252,10 +252,20 @@
     var sb = getSupabase();
     var tenantId = getTenantId();
     if (!sb || !tenantId) return {};
-    var resp = await sb.from('clientes').select('telefone').eq('tenant_id', tenantId);
-    if (resp.error) { warn('Erro ao buscar clientes existentes:', resp.error); return {}; }
+    // 🔒 FIX LIMITE DE 1000 LINHAS: pagina para enxergar TODOS os telefones já
+    // cadastrados (antes só via os 1000 primeiros e deixava importar duplicados).
+    var PAGE = 1000, from = 0, rows = [];
+    while (true) {
+      var resp = await sb.from('clientes').select('id, telefone').eq('tenant_id', tenantId)
+        .order('id', { ascending: true }).range(from, from + PAGE - 1);
+      if (resp.error) { warn('Erro ao buscar clientes existentes:', resp.error); return {}; }
+      var chunk = resp.data || [];
+      rows = rows.concat(chunk);
+      if (chunk.length < PAGE) break;
+      from += PAGE;
+    }
     var set = Object.create(null);
-    (resp.data || []).forEach(function (c) {
+    rows.forEach(function (c) {
       var d = onlyDigits(c.telefone);
       if (d) set[d] = true;
     });
