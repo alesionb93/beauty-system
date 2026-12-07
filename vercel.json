@@ -1,6 +1,11 @@
 {
   "redirects": [
     {
+      "source": "/",
+      "destination": "https://sistema.slotty.com.br/",
+      "permanent": false
+    },
+    {
       "source": "/:path*",
       "destination": "https://sistema.slotty.com.br/:path*",
       "permanent": false
