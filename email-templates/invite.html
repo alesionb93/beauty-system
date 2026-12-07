@@ -1,0 +1,105 @@
+<!--
+  ============================================================
+  Slotify — Template de e-mail de convite (Invite)
+  ============================================================
+  COLE ESTE HTML EM:
+  Supabase Dashboard → Authentication → Email Templates → Invite user
+  Campo: "Message body"
+
+  VARIÁVEIS DISPONÍVEIS DO SUPABASE:
+   {{ .Email }}            → e-mail do usuário convidado
+   {{ .TokenHash }}        → token OTP usado para validar o convite
+   {{ .SiteURL }}          → URL pública do site (definida em Auth → URL Configuration)
+   {{ .Data.tenant_nome }} → nome do estabelecimento (passado em user_metadata.tenant_nome)
+
+  IMPORTANTE: o link aponta DIRETAMENTE para /definir-senha.html
+  com token_hash + type=invite, que é o fluxo OTP que o front trata.
+  NÃO usar {{ .ConfirmationURL }} — ele força o redirect padrão do Supabase.
+-->
+<!DOCTYPE html>
+<html lang="pt-BR">
+<head>
+  <meta charset="UTF-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1.0">
+  <title>Bem-vindo à Slotify!</title>
+</head>
+<body style="margin:0; padding:0; background-color:#F3F4F6; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;">
+  <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="background-color:#F3F4F6; padding:40px 16px;">
+    <tr>
+      <td align="center">
+        <table role="presentation" width="100%" cellpadding="0" cellspacing="0" border="0" style="max-width:560px; background-color:#FFFFFF; border-radius:12px; overflow:hidden; box-shadow:0 4px 16px rgba(0,0,0,0.08);">
+
+          <!-- Header com gradiente -->
+          <tr>
+            <td align="center" style="background:linear-gradient(135deg, #1B1340 0%, #4C1D95 50%, #5B21B6 100%); padding:36px 24px;">
+              <h1 style="margin:0; color:#FFFFFF; font-size:24px; font-weight:700; letter-spacing:1.5px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;">
+                Slotify
+              </h1>
+              <p style="margin:8px 0 0; color:rgba(255,255,255,0.85); font-size:14px;">
+                Bem-vindo(a) à plataforma!
+              </p>
+            </td>
+          </tr>
+
+          <!-- Conteúdo -->
+          <tr>
+            <td style="padding:36px 32px 24px;">
+              <h2 style="margin:0 0 16px; color:#1A1A2E; font-size:20px; font-weight:600;">
+                Olá!
+              </h2>
+
+              <p style="margin:0 0 16px; color:#4B5563; font-size:15px; line-height:1.6;">
+                Você foi cadastrado como novo usuário da <strong>Slotify</strong>,
+                no estabelecimento <strong>{{ .Data.tenant_nome }}</strong>.
+              </p>
+
+              <p style="margin:0 0 8px; color:#4B5563; font-size:15px; line-height:1.6;">
+                Seu login é:
+              </p>
+
+              <p style="margin:0 0 28px; padding:12px 16px; background-color:#F9FAFB; border:1px solid #E5E7EB; border-radius:8px; color:#1A1A2E; font-size:15px; font-weight:600; word-break:break-all;">
+                {{ .Email }}
+              </p>
+
+              <!-- Botão (table-based para compatibilidade Outlook) -->
+              <table role="presentation" cellpadding="0" cellspacing="0" border="0" align="center" style="margin:0 auto 24px;">
+                <tr>
+                  <td align="center" style="border-radius:8px; background-color:#5B21B6;">
+                    <a href="{{ .SiteURL }}/definir-senha.html?token_hash={{ .TokenHash }}&type=invite"
+                       style="display:inline-block; padding:14px 36px; color:#FFFFFF; font-size:15px; font-weight:600; text-decoration:none; text-transform:uppercase; letter-spacing:0.5px; border-radius:8px; font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif;">
+                      Crie sua senha
+                    </a>
+                  </td>
+                </tr>
+              </table>
+
+              <p style="margin:24px 0 8px; color:#6B7280; font-size:13px; line-height:1.6;">
+                Ou copie este link no seu navegador:
+              </p>
+
+              <p style="margin:0 0 24px; padding:12px; background-color:#F9FAFB; border:1px solid #E5E7EB; border-radius:6px; color:#5B21B6; font-size:12px; word-break:break-all; font-family: 'Courier New', monospace;">
+                {{ .SiteURL }}/definir-senha.html?token_hash={{ .TokenHash }}&type=invite
+              </p>
+
+              <p style="margin:24px 0 0; padding-top:20px; border-top:1px solid #E5E7EB; color:#9CA3AF; font-size:12px; line-height:1.5;">
+                Se você não esperava este e-mail, pode ignorá-lo com segurança.
+                Este link expira em 24 horas.
+              </p>
+            </td>
+          </tr>
+
+          <!-- Footer -->
+          <tr>
+            <td align="center" style="padding:20px 24px; background-color:#F9FAFB; border-top:1px solid #E5E7EB;">
+              <p style="margin:0; color:#9CA3AF; font-size:12px;">
+                © Slotify - Todos os direitos reservados
+              </p>
+            </td>
+          </tr>
+
+        </table>
+      </td>
+    </tr>
+  </table>
+</body>
+</html>
