@@ -30,7 +30,7 @@
   const err  = (...a) => console.error(TAG, ...a);
 
   // ---------- Configuração ----------
-  const SUPABASE_URL  = window.__SUPABASE_URL__  || 'https://krmvgrfwoanzajlsvjvm.supabase.co';
+  const SUPABASE_URL  = window.__SUPABASE_URL__  || 'https://supabase.slotty.com.br';
   const SUPABASE_ANON = window.__SUPABASE_ANON__ || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtybXZncmZ3b2FuemFqbHN2anZtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzYxMzY0MDcsImV4cCI6MjA5MTcxMjQwN30.1x4_zxPzCXONYBvH7wbkLiUPr-kq_T0KCdG3EhruzVQ';
   const SHELL_PATH    = '/agendamento-cliente.html';
   const ENGINE_PATH   = '/agendamento-cliente.js';

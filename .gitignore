@@ -27,3 +27,10 @@ Thumbs.db
 # Arquivos temporários
 *.tmp
 *.temp
+
+# MemPalace per-project files (issue #185)
+mempalace.yaml
+entities.json
+
+# Credenciais da migração Supabase -> Coolify
+.env.migration
