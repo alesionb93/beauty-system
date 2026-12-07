@@ -31,7 +31,7 @@
 
   // ---------- Configuração ----------
   const SUPABASE_URL  = window.__SUPABASE_URL__  || 'https://supabase.slotty.com.br';
-  const SUPABASE_ANON = window.__SUPABASE_ANON__ || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtybXZncmZ3b2FuemFqbHN2anZtIiwicm9sZSI6ImFub24iLCJpYXQiOjE3NzYxMzY0MDcsImV4cCI6MjA5MTcxMjQwN30.1x4_zxPzCXONYBvH7wbkLiUPr-kq_T0KCdG3EhruzVQ';
+  const SUPABASE_ANON = window.__SUPABASE_ANON__ || 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzk2NjA3MzUyLCJleHAiOjIxMTE5NjczNTJ9.A4RdPiot4teqLov9wV55W7y4lIDZXNdKx_SsCVFiRnE';
   const SHELL_PATH    = '/agendamento-cliente.html';
   const ENGINE_PATH   = '/agendamento-cliente.js';
   const NOTIFY_PATH   = '/notifyWhatsapp.js';

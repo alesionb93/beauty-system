@@ -1,22 +1,26 @@
+// Utilitário de suporte: redefine a senha de um usuário.
+// Uso: SUPABASE_SERVICE_ROLE_KEY=... node reset-user.js <user_id> <nova_senha>
+// Nunca coloque a service_role key neste arquivo: o repositório é público.
 const { createClient } = require('@supabase/supabase-js')
 
-const supabase = createClient(
-  'https://supabase.slotty.com.br',
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtybXZncmZ3b2FuemFqbHN2anZtIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3NjEzNjQwNywiZXhwIjoyMDkxNzEyNDA3fQ.3ANzFQXj_xxzMuQE2Evh8yCmKp4FifStzBNIEXrakIQ'
-)
+const [userId, password] = process.argv.slice(2)
+const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+if (!userId || !password || !serviceRoleKey) {
+  console.error('Uso: SUPABASE_SERVICE_ROLE_KEY=... node reset-user.js <user_id> <nova_senha>')
+  process.exit(1)
+}
+
+const supabase = createClient(process.env.SUPABASE_URL || 'https://supabase.slotty.com.br', serviceRoleKey)
 
 async function atualizarUsuario() {
-  const { data, error } = await supabase.auth.admin.updateUserById(
-    'b5229382-fdaf-4693-bd57-d7682d37dd51',
-    {
-      password: 'Caetano.123',
-      email_confirm: true
-    }
-  )
+  const { error } = await supabase.auth.admin.updateUserById(userId, {
+    password,
+    email_confirm: true,
+  })
 
   if (error) {
     console.error(error)
-    return
+    process.exit(1)
   }
 
   console.log('Usuário atualizado com sucesso!')

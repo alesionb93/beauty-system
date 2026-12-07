@@ -1,19 +1,22 @@
+// Utilitário de suporte: altera a senha de um usuário.
+// Uso: SUPABASE_SERVICE_ROLE_KEY=... node set-password.mjs <user_id> <nova_senha>
+// Nunca coloque a service_role key neste arquivo: o repositório é público.
 import { createClient } from '@supabase/supabase-js'
 
-const supabase = createClient(
-  'https://supabase.slotty.com.br',
-  'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJpc3MiOiJzdXBhYmFzZSIsInJlZiI6ImtybXZncmZ3b2FuemFqbHN2anZtIiwicm9sZSI6InNlcnZpY2Vfcm9sZSIsImlhdCI6MTc3NjEzNjQwNywiZXhwIjoyMDkxNzEyNDA3fQ.3ANzFQXj_xxzMuQE2Evh8yCmKp4FifStzBNIEXrakIQ'
-)
+const [userId, password] = process.argv.slice(2)
+const serviceRoleKey = process.env.SUPABASE_SERVICE_ROLE_KEY
+if (!userId || !password || !serviceRoleKey) {
+  console.error('Uso: SUPABASE_SERVICE_ROLE_KEY=... node set-password.mjs <user_id> <nova_senha>')
+  process.exit(1)
+}
 
-const { data, error } = await supabase.auth.admin.updateUserById(
-  'd0bdd7af-4f79-4eef-9486-492c5f9c031a',
-  {
-    password: 'recepcao.123'
-  }
-)
+const supabase = createClient(process.env.SUPABASE_URL || 'https://supabase.slotty.com.br', serviceRoleKey)
+
+const { error } = await supabase.auth.admin.updateUserById(userId, { password })
 
 if (error) {
   console.error(error)
+  process.exit(1)
 } else {
   console.log('✅ Senha alterada com sucesso!')
 }

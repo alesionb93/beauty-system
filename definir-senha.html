@@ -56,7 +56,7 @@
 // automaticamente antes de tratarmos os casos acima.
 // ============================================================
 const SUPABASE_URL = 'https://supabase.slotty.com.br';
-const SUPABASE_ANON_KEY = 'COLE_AQUI_SUA_ANON_KEY';
+const SUPABASE_ANON_KEY = 'eyJhbGciOiJIUzI1NiIsInR5cCI6IkpXVCJ9.eyJyb2xlIjoiYW5vbiIsImlzcyI6InN1cGFiYXNlIiwiaWF0IjoxNzk2NjA3MzUyLCJleHAiOjIxMTE5NjczNTJ9.A4RdPiot4teqLov9wV55W7y4lIDZXNdKx_SsCVFiRnE';
 
 const sb = supabase.createClient(SUPABASE_URL, SUPABASE_ANON_KEY, {
   auth: { detectSessionInUrl: false, persistSession: true, autoRefreshToken: true, flowType: 'implicit' }
